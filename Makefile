@@ -35,11 +35,11 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 SHELL := cmd.exe
 MAKE_BUILD_DIR := if not exist "$(BUILD)" mkdir "$(BUILD)"
-CLEAN_PRODUCTS := del /Q *.o 2>NUL & rmdir /S /Q "$(BUILD)" 2>NUL & del /Q tools\spmv_driver$(EXE) tools\bw_stream$(EXE) tools\cpu_peak$(EXE) tests\test_kernels$(EXE) 2>NUL & exit /b 0
+CLEAN_PRODUCTS := del /Q *.o 2>NUL & rmdir /S /Q "$(BUILD)" 2>NUL & del /Q tools\spmv_driver$(EXE) tools\bw_stream$(EXE) tools\cpu_peak$(EXE) tests\test_kernels$(EXE) tests\test_edge_cases$(EXE) 2>NUL & exit /b 0
 else
 EXE :=
 MAKE_BUILD_DIR := mkdir -p "$(BUILD)"
-CLEAN_PRODUCTS := rm -f *.o csrspmv ellspmv; rm -rf "$(BUILD)" tools/spmv_driver tools/bw_stream tools/cpu_peak tests/test_kernels
+CLEAN_PRODUCTS := rm -f *.o csrspmv ellspmv; rm -rf "$(BUILD)" tools/spmv_driver tools/bw_stream tools/cpu_peak tests/test_kernels tests/test_edge_cases
 endif
 
 # ---------------------------------------------------------------------------
@@ -81,6 +81,7 @@ driver := tools/spmv_driver$(EXE)
 bw_stream := tools/bw_stream$(EXE)
 cpu_peak := tools/cpu_peak$(EXE)
 tests := tests/test_kernels$(EXE)
+edge := tests/test_edge_cases$(EXE)
 
 $(BUILD):
 	@$(MAKE_BUILD_DIR)
@@ -134,13 +135,25 @@ $(tests): tests/test_kernels.c include/csr.h $(BUILD)/csr_io.o $(BUILD)/csr_base
 	      $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o \
 	      -fopenmp -o $@ $(LDFLAGS)
 
-all: $(csrspmv) $(ellspmv) $(driver) $(bw_stream) $(cpu_peak) $(tests)
+# Edge-case tests: empty/1x1/skewed/duplicates/aspect/partial blocks/caps.
+$(edge): tests/test_edge_cases.c include/csr.h $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
+         $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o \
+         $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o
+	$(CC) $(COMMON) -O2 tests/test_edge_cases.c $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
+	      $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o \
+	      $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o \
+	      -fopenmp -o $@ $(LDFLAGS)
 
-.PHONY: all check clean driver tests stream peak
+all: $(csrspmv) $(ellspmv) $(driver) $(bw_stream) $(cpu_peak) $(tests) $(edge)
+
+.PHONY: all check clean driver tests edge stream peak
 
 driver: $(driver)
 
 tests: $(tests)
+
+edge: $(edge)
+	./$(edge)
 
 stream: $(bw_stream)
 	./$(bw_stream) --id stream
@@ -148,8 +161,9 @@ stream: $(bw_stream)
 peak: $(cpu_peak)
 	./$(cpu_peak) --id peak
 
-check: $(tests) $(driver) $(bw_stream) $(cpu_peak)
+check: $(tests) $(edge) $(driver) $(bw_stream) $(cpu_peak)
 	./$(tests)
+	./$(edge)
 	./$(bw_stream) --self-test
 	./$(cpu_peak) --self-test
 	./$(driver) --mtx test.mtx --config L0 --warmup 1 --repeat 3 --id test
