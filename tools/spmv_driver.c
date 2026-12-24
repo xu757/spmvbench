@@ -1,0 +1,221 @@
+#include "csr.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define DRIVER_VERSION "0.1.0"
+
+static double now_sec(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a;
+    double y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+typedef enum { K_L0 = 0, K_L1, K_L2, K_L3 } kernel_id;
+
+static int parse_config(const char *s, kernel_id *out)
+{
+    if (!strcmp(s, "L0")) { *out = K_L0; return 0; }
+    if (!strcmp(s, "L1")) { *out = K_L1; return 0; }
+    if (!strcmp(s, "L2")) { *out = K_L2; return 0; }
+    if (!strcmp(s, "L3")) { *out = K_L3; return 0; }
+    return -1;
+}
+
+static void run_kernel(kernel_id k, const csr_t *A, const double *x, double *y, int threads)
+{
+    switch (k) {
+    case K_L0: csr_spmv_l0(A, x, y); break;
+    case K_L1: csr_spmv_l1(A, x, y); break;
+    case K_L2: csr_spmv_l2(A, x, y); break;
+    case K_L3: csr_spmv_l3(A, x, y, threads); break;
+    }
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+            "spmv_driver " DRIVER_VERSION "\n"
+            "usage: spmv_driver --mtx FILE [--config L0|L1|L2|L3] [--threads N]\n"
+            "                   [--warmup N] [--repeat N] [--id NAME]\n");
+}
+
+static void sanitize_id(const char *in, char *out, size_t outsz)
+{
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 1 < outsz; ++i) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '"' || c == '\\' || c < 0x20) {
+            out[j++] = '_';
+        } else {
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = '\0';
+}
+
+static const char *base_name(const char *path)
+{
+    const char *b = path;
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/' || *p == '\\') {
+            b = p + 1;
+        }
+    }
+    return b;
+}
+
+static void json_error(const char *id, const char *cfg, const char *msg)
+{
+    char sid[160];
+    sanitize_id(id, sid, sizeof(sid));
+    printf("{\"matrix_id\":\"%s\",\"config\":\"%s\",\"status\":\"error\",\"error\":\"%s\"}\n",
+           sid, cfg, msg);
+}
+
+int main(int argc, char **argv)
+{
+    const char *mtx = NULL;
+    const char *cfg = "L0";
+    const char *id = NULL;
+    int threads = 1, warmup = 5, repeat = 30;
+
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--mtx") && i + 1 < argc) {
+            mtx = argv[++i];
+        } else if (!strcmp(argv[i], "--config") && i + 1 < argc) {
+            cfg = argv[++i];
+        } else if (!strcmp(argv[i], "--threads") && i + 1 < argc) {
+            threads = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--warmup") && i + 1 < argc) {
+            warmup = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) {
+            repeat = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--id") && i + 1 < argc) {
+            id = argv[++i];
+        } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            usage();
+            return 0;
+        } else {
+            fprintf(stderr, "spmv_driver: unknown or incomplete option '%s'\n", argv[i]);
+            usage();
+            return 2;
+        }
+    }
+    if (!mtx) {
+        usage();
+        return 2;
+    }
+    if (warmup < 0 || repeat < 1 || threads < 0) {
+        fprintf(stderr, "spmv_driver: warmup>=0, repeat>=1, threads>=0 required\n");
+        return 2;
+    }
+
+    kernel_id kid;
+    if (parse_config(cfg, &kid) != 0) {
+        json_error(id ? id : base_name(mtx), cfg, "unknown config (expect L0/L1/L2/L3)");
+        return 2;
+    }
+
+    const char *mid = id ? id : base_name(mtx);
+
+    csr_t A;
+    char err[256] = {0};
+    if (csr_from_mtx(&A, mtx, err, sizeof(err)) != 0) {
+        json_error(mid, cfg, err);
+        return 1;
+    }
+    int chk = csr_check(&A);
+    if (chk != 0) {
+        csr_free(&A);
+        json_error(mid, cfg, "csr_check failed");
+        return 1;
+    }
+
+    const int64_t n = A.n, m = A.m, nnz = A.nnz;
+    double *x = (double *)malloc((size_t)(m ? m : 1) * sizeof(double));
+    double *y = (double *)malloc((size_t)(n ? n : 1) * sizeof(double));
+    double *yref = (double *)malloc((size_t)(n ? n : 1) * sizeof(double));
+    double *samples = (double *)malloc((size_t)repeat * sizeof(double));
+    double *sorted = (double *)malloc((size_t)repeat * sizeof(double));
+    if (!x || !y || !yref || !samples || !sorted) {
+        free(x); free(y); free(yref); free(samples); free(sorted);
+        csr_free(&A);
+        json_error(mid, cfg, "out of memory");
+        return 1;
+    }
+
+    csr_fill_x(m, x);
+    csr_spmv_l0(&A, x, yref);
+
+    for (int r = 0; r < warmup; ++r) {
+        run_kernel(kid, &A, x, y, threads);
+    }
+    for (int r = 0; r < repeat; ++r) {
+        double t0 = now_sec();
+        run_kernel(kid, &A, x, y, threads);
+        double t1 = now_sec();
+        samples[r] = (t1 - t0) * 1e3; /* milliseconds */
+    }
+
+    memcpy(sorted, samples, (size_t)repeat * sizeof(double));
+    qsort(sorted, (size_t)repeat, sizeof(double), cmp_double);
+
+    double median = (repeat % 2) ? sorted[repeat / 2]
+                                 : 0.5 * (sorted[repeat / 2 - 1] + sorted[repeat / 2]);
+    int p95_idx = (int)ceil(0.95 * (double)repeat) - 1;
+    if (p95_idx < 0) { p95_idx = 0; }
+    if (p95_idx >= repeat) { p95_idx = repeat - 1; }
+    double p95 = sorted[p95_idx];
+
+    double mean = 0.0;
+    for (int r = 0; r < repeat; ++r) {
+        mean += samples[r];
+    }
+    mean /= (double)repeat;
+    double var = 0.0;
+    for (int r = 0; r < repeat; ++r) {
+        double d = samples[r] - mean;
+        var += d * d;
+    }
+    var = (repeat > 1) ? var / (double)(repeat - 1) : 0.0;
+    double std_rel_pct = (mean > 0.0) ? 100.0 * sqrt(var) / mean : 0.0;
+
+    double max_rel_err = csr_rel_err(y, yref, n);
+    double bytes_moved = (double)nnz * (8.0 + 4.0) + (double)(n + 1) * 8.0 +
+                         (double)m * 8.0 + (double)n * 8.0;
+    double sec = median * 1e-3;
+    double gflops = (sec > 0.0) ? (2.0 * (double)nnz) / sec / 1e9 : 0.0;
+    double bw_gbs = (sec > 0.0) ? bytes_moved / sec / 1e9 : 0.0;
+
+    char sid[160];
+    sanitize_id(mid, sid, sizeof(sid));
+    printf("{\"matrix_id\":\"%s\",\"config\":\"%s\",\"threads\":%d,"
+           "\"n\":%lld,\"m\":%lld,\"nnz\":%lld,"
+           "\"warmup\":%d,\"repeat\":%d,"
+           "\"bytes_moved\":%.0f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
+           "\"std_rel_pct\":%.3f,\"gflops\":%.4f,\"bw_gbs\":%.3f,"
+           "\"max_rel_err\":%.3e,\"convert_ms\":0.0,\"fill_ratio_pct\":%.1f,"
+           "\"status\":\"ok\"}\n",
+           sid, cfg, kid == K_L3 ? (threads > 0 ? threads : csr_omp_max_threads()) : 1,
+           (long long)n, (long long)m, (long long)nnz,
+           warmup, repeat,
+           bytes_moved, median, p95,
+           std_rel_pct, gflops, bw_gbs,
+           max_rel_err, 100.0);
+
+    free(x); free(y); free(yref); free(samples); free(sorted);
+    csr_free(&A);
+    return 0;
+}
