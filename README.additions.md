@@ -8,8 +8,9 @@
 依赖：GCC（支持 C11、OpenMP、AVX2/FMA）。Windows 上用 WinLibs MinGW-w64，Linux 用系统 GCC 即可。
 
 ```bash
-make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tests/test_kernels
-make check      # 跑单元测试 + test.mtx 冒烟
+make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tools/bw_stream + tests/test_kernels
+make check      # 跑单元测试 + STREAM 自检 + test.mtx 冒烟
+make stream     # 运行 STREAM 风格带宽基准（默认 3x128MiB，约数秒）
 make clean
 ```
 
@@ -51,10 +52,24 @@ make clean
 - `convert_ms`：CSR→该格式的一次性转换耗时（毫秒），不计入 `median_ms`；CSR 配置恒为 0.0。
 - 内存保护：ELL/SELL 的补零槽位上限 1.2 亿（约 1.44GB），超过时返回 `status:"error"` 而不是耗尽内存。
 
-## 4. 当前状态
+## 4. STREAM 风格内存带宽基准（Roofline 带宽天花板）
+
+`tools/bw_stream.c`（`-O3 -march=native -funroll-loops`，自动向量化）：在 3 个 `double` 数组（默认每数组 1600 万元素，即 3×122 MiB，总量远超 30 MB L3）上依次测 Copy / Scale / Add / Triad 四个内核，每个内核预热后多次计时取中位数，输出一行 JSON：
+
+```bash
+./tools/bw_stream --n 16000000 --warmup 3 --repeat 20 --id <name>
+./tools/bw_stream --self-test   # 小数组手算校验：c=1, b=3, c=4, a=15
+```
+
+- 流量口径：Copy/Scale 每元素 16 B（读+写各 1 次），Add/Triad 每元素 24 B；`*_gbs = 每次流量 / median_ms`（十进制 GB/s）。
+- JSON 字段：`bench, version, id, n, warmup, repeat, scalar, copy_ms, copy_gbs, copy_std_pct, scale_ms, scale_gbs, scale_std_pct, add_ms, add_gbs, add_std_pct, triad_ms, triad_gbs, triad_std_pct, best_kernel, best_gbs, status`。
+- 实测结果与环境记录在资料仓库 `logs/stream-a.md`（本机：Copy 25.2 GB/s、Triad 21.4 GB/s），供 Roofline 天花板与 `scripts/plot_results.py` 引用。
+
+## 5. 当前状态
 
 - [x] L0–L3 内核、驱动、单元测试、`make check` 通过
 - [x] 上游程序在 MinGW 下可编译运行
 - [x] L4 三种格式（ELL / SELL-C / BCSR）的转换、内核、单元测试与驱动配置
+- [x] STREAM 带宽基准工具与实测（`tools/bw_stream`，见资料仓库 `logs/stream-a.md`）
 - [ ] 正式矩阵 M1–M5 与全网格测量（由角色 B 的脚本产出）
 - [ ] Roofline / 图表 / 报告
