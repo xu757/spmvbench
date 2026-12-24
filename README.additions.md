@@ -9,7 +9,8 @@
 
 ```bash
 make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tools/bw_stream + tools/cpu_peak + tests/test_kernels
-make check      # 跑单元测试 + STREAM/FMA 自检 + test.mtx 冒烟
+make check      # 跑内核单测 + 边界用例 + STREAM/FMA 自检 + test.mtx 冒烟
+make edge       # 只跑边界/退化输入测试（tests/test_edge_cases）
 make stream     # 运行 STREAM 风格带宽基准（默认 3x128MiB，约数秒）
 make peak       # 运行双精度 FMA 吞吐微基准（Roofline 计算天花板，约 1 秒）
 make clean
@@ -34,7 +35,7 @@ make clean
 
 ## 3. 数据与接口约定
 
-- 矩阵输入：Matrix Market `matrix coordinate real general`（`.mtx`，1-based，非对称）。
+- 矩阵输入：Matrix Market `matrix coordinate real general`（`.mtx`，1-based，非对称）。行内列索引允许无序、允许重复列；重复列按数值累加处理（L0–L3 自然累加，ELL/SELL 原样保留后累加，BCSR 在块内 `+=` 累加）。
 - 向量：`x[j] = 1.0 + 0.001 * (j % 977)`，不落盘，由驱动生成。
 - 逐元素校验：以 L0 结果为参考，`max_rel_err = max|y-ref| / max(1, max|ref|)`，门限 `1e-12`。
 - 输出：`tools/spmv_driver` 每行打印一个 JSON 对象（字段：matrix_id, config, threads, n, m, nnz, warmup, repeat, bytes_moved, median_ms, p95_ms, std_rel_pct, gflops, bw_gbs, max_rel_err, convert_ms, fill_ratio_pct, status）。
@@ -83,6 +84,7 @@ make clean
 ## 6. 当前状态
 
 - [x] L0–L3 内核、驱动、单元测试、`make check` 通过
+- [x] 边界/退化用例测试（`tests/test_edge_cases.c`，24 项检查：空矩阵、零 nnz、1x1、行长 0–20、极端负载偏斜、重复/乱序列、极端长宽比、部分块行列、SELL 尾片、ELL/SELL 填充上限 -2、非法 CSR 拒绝）
 - [x] 上游程序在 MinGW 下可编译运行
 - [x] L4 三种格式（ELL / SELL-C / BCSR）的转换、内核、单元测试与驱动配置
 - [x] STREAM 带宽基准工具与实测（`tools/bw_stream`，见资料仓库 `logs/stream-a.md`）
