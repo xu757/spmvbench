@@ -35,11 +35,11 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 SHELL := cmd.exe
 MAKE_BUILD_DIR := if not exist "$(BUILD)" mkdir "$(BUILD)"
-CLEAN_PRODUCTS := del /Q *.o 2>NUL & rmdir /S /Q "$(BUILD)" 2>NUL & del /Q tools\spmv_driver$(EXE) tests\test_kernels$(EXE) 2>NUL & exit /b 0
+CLEAN_PRODUCTS := del /Q *.o 2>NUL & rmdir /S /Q "$(BUILD)" 2>NUL & del /Q tools\spmv_driver$(EXE) tools\bw_stream$(EXE) tests\test_kernels$(EXE) 2>NUL & exit /b 0
 else
 EXE :=
 MAKE_BUILD_DIR := mkdir -p "$(BUILD)"
-CLEAN_PRODUCTS := rm -f *.o csrspmv ellspmv; rm -rf "$(BUILD)" tools/spmv_driver tests/test_kernels
+CLEAN_PRODUCTS := rm -f *.o csrspmv ellspmv; rm -rf "$(BUILD)" tools/spmv_driver tools/bw_stream tests/test_kernels
 endif
 
 # ---------------------------------------------------------------------------
@@ -78,6 +78,7 @@ $(ellspmv): $(ellspmv_c_objects) papi_util.o
 COMMON := -std=c11 -Wall -Wextra -Iinclude
 
 driver := tools/spmv_driver$(EXE)
+bw_stream := tools/bw_stream$(EXE)
 tests := tests/test_kernels$(EXE)
 
 $(BUILD):
@@ -116,6 +117,10 @@ $(driver): $(BUILD)/spmv_driver.o $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
            $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o
 	$(CC) -fopenmp $^ -o $@ $(LDFLAGS)
 
+# STREAM-style bandwidth benchmark (Roofline memory ceiling).
+$(bw_stream): tools/bw_stream.c | $(BUILD)
+	$(CC) $(COMMON) -O3 -march=native -funroll-loops $< -o $@ $(LDFLAGS)
+
 $(tests): tests/test_kernels.c include/csr.h $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
           $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o \
           $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o
@@ -124,16 +129,20 @@ $(tests): tests/test_kernels.c include/csr.h $(BUILD)/csr_io.o $(BUILD)/csr_base
 	      $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o \
 	      -fopenmp -o $@ $(LDFLAGS)
 
-all: $(csrspmv) $(ellspmv) $(driver) $(tests)
+all: $(csrspmv) $(ellspmv) $(driver) $(bw_stream) $(tests)
 
-.PHONY: all check clean driver tests
+.PHONY: all check clean driver tests stream
 
 driver: $(driver)
 
 tests: $(tests)
 
-check: $(tests) $(driver)
+stream: $(bw_stream)
+	./$(bw_stream) --id stream
+
+check: $(tests) $(driver) $(bw_stream)
 	./$(tests)
+	./$(bw_stream) --self-test
 	./$(driver) --mtx test.mtx --config L0 --warmup 1 --repeat 3 --id test
 	./$(driver) --mtx test.mtx --config L1 --warmup 1 --repeat 3 --id test
 	./$(driver) --mtx test.mtx --config L2 --warmup 1 --repeat 3 --id test
