@@ -1,0 +1,17 @@
+# build outputs (MinGW / POSIX)
+*.o
+*.exe
+/build/
+/tools/spmv_driver
+/tests/test_kernels
+/csrspmv
+/ellspmv
+
+# generated matrices and measurements (never commit large inputs)
+/data/*.mtx
+/results/*.csv
+/results/*.json
+
+# python
+__pycache__/
+*.pyc
