@@ -8,9 +8,10 @@
 依赖：GCC（支持 C11、OpenMP、AVX2/FMA）。Windows 上用 WinLibs MinGW-w64，Linux 用系统 GCC 即可。
 
 ```bash
-make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tools/bw_stream + tests/test_kernels
-make check      # 跑单元测试 + STREAM 自检 + test.mtx 冒烟
+make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tools/bw_stream + tools/cpu_peak + tests/test_kernels
+make check      # 跑单元测试 + STREAM/FMA 自检 + test.mtx 冒烟
 make stream     # 运行 STREAM 风格带宽基准（默认 3x128MiB，约数秒）
+make peak       # 运行双精度 FMA 吞吐微基准（Roofline 计算天花板，约 1 秒）
 make clean
 ```
 
@@ -65,11 +66,26 @@ make clean
 - JSON 字段：`bench, version, id, n, warmup, repeat, scalar, copy_ms, copy_gbs, copy_std_pct, scale_ms, scale_gbs, scale_std_pct, add_ms, add_gbs, add_std_pct, triad_ms, triad_gbs, triad_std_pct, best_kernel, best_gbs, status`。
 - 实测结果与环境记录在资料仓库 `logs/stream-a.md`（本机：Copy 25.2 GB/s、Triad 21.4 GB/s），供 Roofline 天花板与 `scripts/plot_results.py` 引用。
 
-## 5. 当前状态
+## 5. 双精度 FMA 吞吐微基准（Roofline 计算天花板）
+
+`tools/cpu_peak.c`（`-O3 -march=native -mfma -funroll-loops -fopenmp`）测三种 FMA 吞吐，输出一行 JSON：
+
+```bash
+./tools/cpu_peak --iter 8388608 --warmup 5 --repeat 30 [--threads N] --id <name>
+./tools/cpu_peak --self-test   # 小规模（iter=1000）校验三内核结果：标量 8*it、AVX2 32*it、多线程 32*it*T
+```
+
+- 三个微内核：标量双精度 `__builtin_fma`（`vfmadd`，单线程）；AVX2 4 路 `_mm256_fmadd_pd`（单线程）；AVX2 4 路 + OpenMP 多线程。每个微内核 8 条独立累加链（8 标量 / 8 个 ymm），每迭代 8 次 FMA；每次迭代浮点运算：标量 16 flop/线程，AVX2 64 flop/线程。
+- `gflops = 总 flops / median_ms`（2 次浮点运算/FMA）；结果经 `volatile` sink 累加，防止编译器消除；数组无访存，只测执行单元吞吐。
+- JSON 字段：`bench, version, id, iter, warmup, repeat, threads, scalar_st_ms, scalar_st_gflops, scalar_st_std_pct, avx2_st_ms, avx2_st_gflops, avx2_st_std_pct, avx2_mt_ms, avx2_mt_gflops, avx2_mt_std_pct, status`；编译时无 AVX2/FMA 则 AVX2 字段为 0、`status:"no_avx2"`。
+- 实测结果（i7-14650HX，24 线程）：标量 17.7 Gflops、AVX2 单线程 70.4 Gflops（恰为 4 倍，指令发射率一致）、AVX2 24 线程 0.85–0.97 Tflops（约 913 Gflops，线程多时 std 6–11%，因系统调度噪声）；详见资料仓库 `logs/peak-a.md`。Roofline 拐点 ≈ 913/25.2 ≈ 36 flop/byte，SpMV 的 AI≈0.15 远在拐点左侧。
+
+## 6. 当前状态
 
 - [x] L0–L3 内核、驱动、单元测试、`make check` 通过
 - [x] 上游程序在 MinGW 下可编译运行
 - [x] L4 三种格式（ELL / SELL-C / BCSR）的转换、内核、单元测试与驱动配置
 - [x] STREAM 带宽基准工具与实测（`tools/bw_stream`，见资料仓库 `logs/stream-a.md`）
+- [x] FMA 计算峰值微基准与实测（`tools/cpu_peak`，见资料仓库 `logs/peak-a.md`）
 - [ ] 正式矩阵 M1–M5 与全网格测量（由角色 B 的脚本产出）
 - [ ] Roofline / 图表 / 报告
