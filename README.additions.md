@@ -24,8 +24,11 @@ make clean
 | L1 标量调优 | `src/spmv_l1.c` | `-O3 -march=native -funroll-loops` | `restrict`、4 路独立累加器展开、行尾标量处理 |
 | L2 SIMD | `src/spmv_l2.c` | `-O3 -march=native -mavx2 -mfma` | `_mm256_i32gather_pd` 收集 x、`_mm256_fmadd_pd` 乘加，2 个向量累加器，8 元素展开；未启用 AVX2 时退回 L1 |
 | L3 多核 | `src/spmv_l3.c` | `-O3 -march=native -funroll-loops -fopenmp` | 按 nnz 前缀和在 `rowptr` 上二分切分行区间，各线程近等计算量；行内核同 L1 |
+| L4 · ELL | `src/format_ell.c` | `-O3 -march=native -funroll-loops` | 行补零到最长行长，列主序 `[slot j][row i]`；AVX2 gather + FMA 沿行方向向量化；`fill = max_len*n/nnz` |
+| L4 · SELL-C | `src/format_sell.c` | 同上 | 每 `C=32` 行一片、片内按该片最长行补齐，布局 `[slice][slot j][c]`；减少 ELL 的整矩阵最大行长惩罚，AVX2 沿片内行向量化 |
+| L4 · BCSR | `src/format_bcsr.c` | 同上 | 4×4 稠密块 CSR，仅存含非零的块，块内列主序 `[c][r]`；一个 `x[col]` 广播到 4 行累加器；转换按块行分组排序构造 |
 
-每个内核一个 `.c`，把编译参数差异隔离在翻译单元级别，避免 `-O3/-march=native` 污染 L0 基线。
+每个内核一个 `.c`，把编译参数差异隔离在翻译单元级别，避免 `-O3/-march=native` 污染 L0 基线。L4 三种格式均为单线程内核（与 L1/L2 同口径，用于隔离“存储格式”的影响）；CSR→格式的转换在计时外单独测一次记入 `convert_ms`。
 
 ## 3. 数据与接口约定
 
@@ -35,17 +38,23 @@ make clean
 - 输出：`tools/spmv_driver` 每行打印一个 JSON 对象（字段：matrix_id, config, threads, n, m, nnz, warmup, repeat, bytes_moved, median_ms, p95_ms, std_rel_pct, gflops, bw_gbs, max_rel_err, convert_ms, fill_ratio_pct, status）。
 
 ```bash
-./tools/spmv_driver --mtx <file.mtx> --config L0|L1|L2|L3 \
+./tools/spmv_driver --mtx <file.mtx> --config L0|L1|L2|L3|ELL|SELL|BCSR \
                     [--threads N] [--warmup 5] [--repeat 30] [--id NAME]
 ```
 
-`bytes_moved = 12*nnz + 8*(n+1) + 8*m + 8*n`（A 的 val+colidx、rowptr、x、y）。
-`gflops = 2*nnz / median_ms`；`bw_gbs = bytes_moved / median_ms`。L3 的 `threads=0` 表示使用 OpenMP 默认线程数（输出实际线程数）。
+字节数口径（JSON 的 `bytes_moved`，用于带宽与 Roofline 的算术强度）：
+- CSR（L0–L3）：`bytes_moved = 12*nnz + 8*(n+1) + 8*m + 8*n`（val+colidx、rowptr、x、y）。
+- ELL：`12*stored + 8*m + 8*n`，`stored = n*max_len`（含补零）；`fill_ratio_pct = 100*stored/nnz`。
+- SELL-C：`12*stored + 8*(n_slices+1) + 8*m + 8*n`，`stored = Σ_s slice_len[s]*C`。
+- BCSR：`8*stored + 4*nblocks + 8*(nb_rows+1) + 8*m + 8*n`，`stored = 16*nblocks`。
+- `gflops = 2*nnz / median_ms`（只算有效浮点运算，不随填充膨胀）；`bw_gbs = bytes_moved / median_ms`。
+- `convert_ms`：CSR→该格式的一次性转换耗时（毫秒），不计入 `median_ms`；CSR 配置恒为 0.0。
+- 内存保护：ELL/SELL 的补零槽位上限 1.2 亿（约 1.44GB），超过时返回 `status:"error"` 而不是耗尽内存。
 
 ## 4. 当前状态
 
 - [x] L0–L3 内核、驱动、单元测试、`make check` 通过
 - [x] 上游程序在 MinGW 下可编译运行
-- [ ] L4（ELL / SELL-C / BCSR 格式与转换）
+- [x] L4 三种格式（ELL / SELL-C / BCSR）的转换、内核、单元测试与驱动配置
 - [ ] 正式矩阵 M1–M5 与全网格测量（由角色 B 的脚本产出）
 - [ ] Roofline / 图表 / 报告
