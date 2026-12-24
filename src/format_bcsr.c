@@ -135,7 +135,8 @@ int csr_to_bcsr(const csr_t *A, int R, int C, bcsr_t *B)
             double *blk = B->val + nblocks * (int64_t)R * (int64_t)C;
             memset(blk, 0, (size_t)R * (size_t)C * sizeof(double));
             while (u < cnt && tmp[u].bc == bc) {
-                blk[(int64_t)tmp[u].c * R + tmp[u].r] = tmp[u].v;
+                /* += keeps duplicate (row, col) entries additive, matching CSR */
+                blk[(int64_t)tmp[u].c * R + tmp[u].r] += tmp[u].v;
                 ++u;
             }
             ++nblocks;
