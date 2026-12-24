@@ -98,17 +98,31 @@ $(BUILD)/spmv_l2.o: src/spmv_l2.c include/csr.h | $(BUILD)
 $(BUILD)/spmv_l3.o: src/spmv_l3.c include/csr.h | $(BUILD)
 	$(CC) $(COMMON) -O3 -march=native -funroll-loops -fopenmp -c $< -o $@
 
+# L4 formats: conversion + single-threaded kernel per format.
+$(BUILD)/format_ell.o: src/format_ell.c include/csr.h | $(BUILD)
+	$(CC) $(COMMON) -O3 -march=native -funroll-loops -c $< -o $@
+
+$(BUILD)/format_sell.o: src/format_sell.c include/csr.h | $(BUILD)
+	$(CC) $(COMMON) -O3 -march=native -funroll-loops -c $< -o $@
+
+$(BUILD)/format_bcsr.o: src/format_bcsr.c include/csr.h | $(BUILD)
+	$(CC) $(COMMON) -O3 -march=native -funroll-loops -c $< -o $@
+
 $(BUILD)/spmv_driver.o: tools/spmv_driver.c include/csr.h | $(BUILD)
 	$(CC) $(COMMON) -O2 -c $< -o $@
 
 $(driver): $(BUILD)/spmv_driver.o $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
-           $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o
+           $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o \
+           $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o
 	$(CC) -fopenmp $^ -o $@ $(LDFLAGS)
 
 $(tests): tests/test_kernels.c include/csr.h $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
-          $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o
+          $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o \
+          $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o
 	$(CC) $(COMMON) -O2 tests/test_kernels.c $(BUILD)/csr_io.o $(BUILD)/csr_baseline.o \
-	      $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o -fopenmp -o $@ $(LDFLAGS)
+	      $(BUILD)/spmv_l1.o $(BUILD)/spmv_l2.o $(BUILD)/spmv_l3.o \
+	      $(BUILD)/format_ell.o $(BUILD)/format_sell.o $(BUILD)/format_bcsr.o \
+	      -fopenmp -o $@ $(LDFLAGS)
 
 all: $(csrspmv) $(ellspmv) $(driver) $(tests)
 
@@ -124,6 +138,9 @@ check: $(tests) $(driver)
 	./$(driver) --mtx test.mtx --config L1 --warmup 1 --repeat 3 --id test
 	./$(driver) --mtx test.mtx --config L2 --warmup 1 --repeat 3 --id test
 	./$(driver) --mtx test.mtx --config L3 --threads 4 --warmup 1 --repeat 3 --id test
+	./$(driver) --mtx test.mtx --config ELL --warmup 1 --repeat 3 --id test
+	./$(driver) --mtx test.mtx --config SELL --warmup 1 --repeat 3 --id test
+	./$(driver) --mtx test.mtx --config BCSR --warmup 1 --repeat 3 --id test
 
 clean:
 	-$(CLEAN_PRODUCTS)

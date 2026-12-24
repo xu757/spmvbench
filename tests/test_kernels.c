@@ -54,6 +54,110 @@ static int check_threads(const csr_t *A, const double *x, const double *golden, 
     return ok;
 }
 
+/*
+ * Structured 70 x 50 test matrix that exercises the L4 edge cases:
+ *   - empty rows, short rows (3 nnz) and long rows (20 nnz) in one matrix
+ *   - 70 rows => 3 SELL-C slices (last slice only 6 rows)
+ *   - 70 x 50 => BCSR has a partial block row and a partial block column
+ */
+static int build_structured(csr_t *A)
+{
+    const int64_t n = 70, m = 50;
+    int64_t nnz = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t len = (i % 17 == 0) ? 20 : ((i % 5 == 0) ? 0 : 3);
+        nnz += len;
+    }
+    if (csr_alloc(A, n, m, nnz) != 0) {
+        return -1;
+    }
+    A->rowptr[0] = 0;
+    int64_t k = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t len = (i % 17 == 0) ? 20 : ((i % 5 == 0) ? 0 : 3);
+        for (int64_t j = 0; j < len; ++j) {
+            A->colidx[k] = (int32_t)((i * 3 + j * 11 + 2) % m);
+            A->val[k] = 0.25 + 0.5 * (double)((i * 7 + j * 3) % 13);
+            ++k;
+        }
+        A->rowptr[i + 1] = k;
+    }
+    return csr_check(A);
+}
+
+/* Convert to ELL / SELL-C / BCSR, run their kernels and compare with L0. */
+static int check_formats(const csr_t *A, const char *tag)
+{
+    const int64_t n = A->n, m = A->m;
+    double *x = (double *)malloc((size_t)m * sizeof(double));
+    double *yref = (double *)malloc((size_t)n * sizeof(double));
+    double *y = (double *)malloc((size_t)n * sizeof(double));
+    if (!x || !yref || !y) {
+        free(x); free(yref); free(y);
+        printf("formats/%s: out of memory FAIL\n", tag);
+        return 0;
+    }
+    csr_fill_x(m, x);
+    csr_spmv_l0(A, x, yref);
+
+    int ok = 1;
+
+    ell_t E;
+    int rc = csr_to_ell(A, &E);
+    if (rc != 0) {
+        printf("ELL /%-5s conversion failed rc=%d  FAIL\n", tag, rc);
+        ok = 0;
+    } else {
+        ell_spmv(&E, x, y);
+        double e = csr_rel_err(y, yref, n);
+        int good = e <= 1e-12;
+        printf("ELL /%-5s stored=%-7lld fill=%7.1f%%  rel_err=%.3e  %s\n",
+               tag, (long long)E.stored,
+               A->nnz ? 100.0 * (double)E.stored / (double)A->nnz : 0.0,
+               e, good ? "ok" : "FAIL");
+        ok &= good;
+        ell_free(&E);
+    }
+
+    sell_t S;
+    rc = csr_to_sell(A, SELL_DEFAULT_CHUNK, &S);
+    if (rc != 0) {
+        printf("SELL/%-5s conversion failed rc=%d  FAIL\n", tag, rc);
+        ok = 0;
+    } else {
+        sell_spmv(&S, x, y);
+        double e = csr_rel_err(y, yref, n);
+        int good = e <= 1e-12;
+        printf("SELL/%-5s stored=%-7lld fill=%7.1f%%  rel_err=%.3e  %s\n",
+               tag, (long long)S.stored,
+               A->nnz ? 100.0 * (double)S.stored / (double)A->nnz : 0.0,
+               e, good ? "ok" : "FAIL");
+        ok &= good;
+        sell_free(&S);
+    }
+
+    bcsr_t B;
+    rc = csr_to_bcsr(A, 4, 4, &B);
+    if (rc != 0) {
+        printf("BCSR/%-5s conversion failed rc=%d  FAIL\n", tag, rc);
+        ok = 0;
+    } else {
+        bcsr_spmv(&B, x, y);
+        double e = csr_rel_err(y, yref, n);
+        int good = e <= 1e-12;
+        const int64_t stored = B.nblocks * 16;
+        printf("BCSR/%-5s stored=%-7lld fill=%7.1f%%  rel_err=%.3e  %s\n",
+               tag, (long long)stored,
+               A->nnz ? 100.0 * (double)stored / (double)A->nnz : 0.0,
+               e, good ? "ok" : "FAIL");
+        ok &= good;
+        bcsr_free(&B);
+    }
+
+    free(x); free(yref); free(y);
+    return ok;
+}
+
 int main(void)
 {
     csr_t A;
@@ -71,8 +175,18 @@ int main(void)
     ok &= check_threads(&A, x, golden, 1);
     ok &= check_threads(&A, x, golden, 4);
     ok &= check_threads(&A, x, golden, 0);
+    ok &= check_formats(&A, "4x4");
 
     csr_free(&A);
+
+    csr_t S;
+    if (build_structured(&S) != 0) {
+        fprintf(stderr, "structured matrix setup failed\n");
+        return 1;
+    }
+    ok &= check_formats(&S, "70x50");
+    csr_free(&S);
+
     printf("%s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
