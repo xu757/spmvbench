@@ -42,6 +42,7 @@ RAW_FIELDS = [
     "nnz",
     "warmup",
     "repeat",
+    "batch",
     "bytes_moved",
     "median_ms",
     "p95_ms",
@@ -153,6 +154,7 @@ def run_driver(
     threads: int,
     warmup: int,
     repeat: int,
+    batch: int,
     matrix_id: str,
     timeout: float,
 ) -> Tuple[int, Optional[dict], str]:
@@ -169,6 +171,8 @@ def run_driver(
         str(warmup),
         "--repeat",
         str(repeat),
+        "--batch",
+        str(batch),
         "--id",
         matrix_id,
     ]
@@ -212,6 +216,7 @@ def success_row(payload: dict, task: Task, warmup: int, repeat: int) -> Dict[str
         "nnz": str(int(payload["nnz"])),
         "warmup": str(int(payload.get("warmup", warmup))),
         "repeat": str(int(payload.get("repeat", repeat))),
+        "batch": str(int(payload.get("batch", 1))),
         "bytes_moved": str(int(round(float(payload["bytes_moved"])))),
         "median_ms": fmt(payload.get("median_ms"), ".6f"),
         "p95_ms": fmt(payload.get("p95_ms"), ".6f"),
@@ -321,6 +326,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--repeat", type=int, default=30, help="timed repeats per measurement (default: 30)"
     )
     parser.add_argument(
+        "--batch",
+        type=int,
+        default=10,
+        help="kernel calls per timed sample (default: 10; reduces Windows scheduling noise)",
+    )
+    parser.add_argument(
         "--quick",
         action="store_true",
         help="smoke mode: only M1_small and M4_powerlaw, repeat=5",
@@ -380,8 +391,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         % (driver, data_dir, out_path, summary_path)
     )
     print(
-        "grid: %d matrices x %d runs = %d measurements (warmup=%d, repeat=%d, quick=%s)"
-        % (len(matrices), len(tasks) // len(matrices), len(tasks), warmup, repeat, args.quick)
+        "grid: %d matrices x %d runs = %d measurements (warmup=%d, repeat=%d, batch=%d, quick=%s)"
+        % (len(matrices), len(tasks) // len(matrices), len(tasks), warmup, repeat, args.batch, args.quick)
     )
 
     with out_path.open("w", encoding="utf-8", newline="") as fh:
@@ -400,6 +411,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 threads,
                 warmup,
                 repeat,
+                args.batch,
                 mid,
                 args.timeout,
             )

@@ -14,7 +14,7 @@ silently; the exact numbers remain in ``raw.csv``.
 
 Example:
     python scripts/plot_results.py --raw ../spmvbench-docs/results/raw.csv \\
-        --out ../spmvbench-docs/figures --stream-gbs 41.749 --peak-gflops 235.1
+        --out ../spmvbench-docs/figures --stream-gbs 25.226 --peak-gflops 913.8
 """
 from __future__ import annotations
 
@@ -646,7 +646,7 @@ def plot_roofline(
 
     note_line1 = "Memory roof: %.2f GB/s x AI (%s)." % (bw_ceiling, bw_source)
     if peak_gflops:
-        note_line1 += " Compute roof: %.1f GFLOP/s (measured 4-thread FMA)." % peak_gflops
+        note_line1 += " Compute roof: %.1f GFLOP/s (measured FMA peak)." % peak_gflops
     note = (
         note_line1
         + "\nPoints: every ok row of raw.csv (L3 once per thread count); "
