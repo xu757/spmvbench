@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 
-#define DRIVER_VERSION "0.2.0"
+#define DRIVER_VERSION "0.3.0"
 
 static double now_sec(void)
 {
@@ -56,7 +56,7 @@ static void usage(void)
     fprintf(stderr,
             "spmv_driver " DRIVER_VERSION "\n"
             "usage: spmv_driver --mtx FILE [--config L0|L1|L2|L3|ELL|SELL|BCSR]\n"
-            "                   [--threads N] [--warmup N] [--repeat N] [--id NAME]\n"
+            "                   [--threads N] [--warmup N] [--repeat N] [--batch N] [--id NAME]\n"
             "L4 formats (ELL, SELL-C chunk=%d, BCSR 4x4) are single-threaded and\n"
             "build their storage from the CSR matrix once; convert_ms reports the\n"
             "conversion time and fill_ratio_pct the padded-vs-original nnz ratio.\n",
@@ -101,7 +101,7 @@ int main(int argc, char **argv)
     const char *mtx = NULL;
     const char *cfg = "L0";
     const char *id = NULL;
-    int threads = 1, warmup = 5, repeat = 30;
+    int threads = 1, warmup = 5, repeat = 30, batch = 1;
 
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--mtx") && i + 1 < argc) {
@@ -114,6 +114,8 @@ int main(int argc, char **argv)
             warmup = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) {
             repeat = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--batch") && i + 1 < argc) {
+            batch = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--id") && i + 1 < argc) {
             id = argv[++i];
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -129,8 +131,8 @@ int main(int argc, char **argv)
         usage();
         return 2;
     }
-    if (warmup < 0 || repeat < 1 || threads < 0) {
-        fprintf(stderr, "spmv_driver: warmup>=0, repeat>=1, threads>=0 required\n");
+    if (warmup < 0 || repeat < 1 || batch < 1 || threads < 0) {
+        fprintf(stderr, "spmv_driver: warmup>=0, repeat>=1, batch>=1, threads>=0 required\n");
         return 2;
     }
 
@@ -238,9 +240,11 @@ int main(int argc, char **argv)
     }
     for (int r = 0; r < repeat; ++r) {
         double t0 = now_sec();
-        run_kernel(kid, &A, &E, &S, &B, x, y, threads);
+        for (int b = 0; b < batch; ++b) {
+            run_kernel(kid, &A, &E, &S, &B, x, y, threads);
+        }
         double t1 = now_sec();
-        samples[r] = (t1 - t0) * 1e3; /* milliseconds */
+        samples[r] = (t1 - t0) * 1e3 / (double)batch; /* milliseconds per call */
     }
 
     memcpy(sorted, samples, (size_t)repeat * sizeof(double));
@@ -275,14 +279,14 @@ int main(int argc, char **argv)
     sanitize_id(mid, sid, sizeof(sid));
     printf("{\"matrix_id\":\"%s\",\"config\":\"%s\",\"threads\":%d,"
            "\"n\":%lld,\"m\":%lld,\"nnz\":%lld,"
-           "\"warmup\":%d,\"repeat\":%d,"
+           "\"warmup\":%d,\"repeat\":%d,\"batch\":%d,"
            "\"bytes_moved\":%.0f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
            "\"std_rel_pct\":%.3f,\"gflops\":%.4f,\"bw_gbs\":%.3f,"
            "\"max_rel_err\":%.3e,\"convert_ms\":%.3f,\"fill_ratio_pct\":%.1f,"
            "\"status\":\"ok\"}\n",
            sid, cfg, kid == K_L3 ? (threads > 0 ? threads : csr_omp_max_threads()) : 1,
            (long long)n, (long long)m, (long long)nnz,
-           warmup, repeat,
+           warmup, repeat, batch,
            bytes_moved, median, p95,
            std_rel_pct, gflops, bw_gbs,
            max_rel_err, convert_ms, fill_ratio);
