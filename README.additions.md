@@ -8,7 +8,7 @@
 依赖：GCC（支持 C11、OpenMP、AVX2/FMA）。Windows 上用 WinLibs MinGW-w64，Linux 用系统 GCC 即可。
 
 ```bash
-make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tools/bw_stream + tools/cpu_peak + tests/test_kernels
+make            # 上游 csrspmv/ellspmv + tools/spmv_driver + tools/bw_stream + tools/cpu_peak + 单测/边界测试
 make check      # 跑内核单测 + 边界用例 + STREAM/FMA 自检 + test.mtx 冒烟
 make edge       # 只跑边界/退化输入测试（tests/test_edge_cases）
 make stream     # 运行 STREAM 风格带宽基准（默认 3x128MiB，约数秒）
@@ -38,12 +38,14 @@ make clean
 - 矩阵输入：Matrix Market `matrix coordinate real general`（`.mtx`，1-based，非对称）。行内列索引允许无序、允许重复列；重复列按数值累加处理（L0–L3 自然累加，ELL/SELL 原样保留后累加，BCSR 在块内 `+=` 累加）。
 - 向量：`x[j] = 1.0 + 0.001 * (j % 977)`，不落盘，由驱动生成。
 - 逐元素校验：以 L0 结果为参考，`max_rel_err = max|y-ref| / max(1, max|ref|)`，门限 `1e-12`。
-- 输出：`tools/spmv_driver` 每行打印一个 JSON 对象（字段：matrix_id, config, threads, n, m, nnz, warmup, repeat, bytes_moved, median_ms, p95_ms, std_rel_pct, gflops, bw_gbs, max_rel_err, convert_ms, fill_ratio_pct, status）。
+- 输出：`tools/spmv_driver`（v0.3.0）每行打印一个 JSON 对象（字段：matrix_id, config, threads, n, m, nnz, warmup, repeat, batch, bytes_moved, median_ms, p95_ms, std_rel_pct, gflops, bw_gbs, max_rel_err, convert_ms, fill_ratio_pct, status）。
 
 ```bash
 ./tools/spmv_driver --mtx <file.mtx> --config L0|L1|L2|L3|ELL|SELL|BCSR \
-                    [--threads N] [--warmup 5] [--repeat 30] [--id NAME]
+                    [--threads N] [--warmup 5] [--repeat 30] [--batch 10] [--id NAME]
 ```
+
+- `--batch N`（默认 1）：每个计时样本内连续执行 `N` 次内核，`samples[r] = 样本墙钟 / N`，`median_ms`/`p95_ms` 仍为单次调用耗时；用于摊薄 Windows 调度抖动（正式数据取 `--batch 10`，`bench.py` 默认传递并在 `raw.csv` 记录 `batch` 列）。
 
 字节数口径（JSON 的 `bytes_moved`，用于带宽与 Roofline 的算术强度）：
 - CSR（L0–L3）：`bytes_moved = 12*nnz + 8*(n+1) + 8*m + 8*n`（val+colidx、rowptr、x、y）。
@@ -81,7 +83,18 @@ make clean
 - JSON 字段：`bench, version, id, iter, warmup, repeat, threads, scalar_st_ms, scalar_st_gflops, scalar_st_std_pct, avx2_st_ms, avx2_st_gflops, avx2_st_std_pct, avx2_mt_ms, avx2_mt_gflops, avx2_mt_std_pct, status`；编译时无 AVX2/FMA 则 AVX2 字段为 0、`status:"no_avx2"`。
 - 实测结果（i7-14650HX，24 线程）：标量 17.7 Gflops、AVX2 单线程 70.4 Gflops（恰为 4 倍，指令发射率一致）、AVX2 24 线程 0.85–0.97 Tflops（约 913 Gflops，线程多时 std 6–11%，因系统调度噪声）；详见资料仓库 `logs/peak-a.md`。Roofline 拐点 ≈ 913/25.2 ≈ 36 flop/byte，SpMV 的 AI≈0.15 远在拐点左侧。
 
-## 6. 当前状态
+## 6. Python 评测脚本（`scripts/`）
+
+| 脚本 | 作用 | 典型命令（核心仓库根目录） |
+|---|---|---|
+| `scripts/gen_matrix.py` | 生成确定性 M1–M5 `.mtx` 与 `manifest.json`（含 sha256） | `python scripts/gen_matrix.py --out ../spmvbench-docs/data --seed 20261224` |
+| `scripts/bench.py` | 调用 `spmv_driver` 跑 5 矩阵 × 11 配置 = 55 次测量，写 `raw.csv`/`summary.csv` | `python scripts/bench.py --driver tools/spmv_driver.exe --data ../spmvbench-docs/data --out ../spmvbench-docs/results/raw.csv --warmup 5 --repeat 30 --batch 10` |
+| `scripts/plot_results.py` | 读 `raw.csv` 画加速比、线程扩展（双 y 轴）、Roofline 三图 | `python scripts/plot_results.py --raw ../spmvbench-docs/results/raw.csv --out ../spmvbench-docs/figures --stream-gbs 25.226 --peak-gflops 913.8` |
+
+- 需 Python 3.9+；`plot_results.py` 另需 `matplotlib`、`numpy`。`bench.py --quick` 只跑 M1/M4、`repeat=5`，输出写到临时路径以免覆盖正式数据。
+- `raw.csv` 共 19 列（在 18 列基础上增加 `batch`）；`summary.csv` 对每个 `(matrix_id, config, threads)` 给出相对同矩阵 L0 的 `speedup` 与 `time_s`。
+
+## 7. 当前状态
 
 - [x] L0–L3 内核、驱动、单元测试、`make check` 通过
 - [x] 边界/退化用例测试（`tests/test_edge_cases.c`，24 项检查：空矩阵、零 nnz、1x1、行长 0–20、极端负载偏斜、重复/乱序列、极端长宽比、部分块行列、SELL 尾片、ELL/SELL 填充上限 -2、非法 CSR 拒绝）
@@ -89,5 +102,6 @@ make clean
 - [x] L4 三种格式（ELL / SELL-C / BCSR）的转换、内核、单元测试与驱动配置
 - [x] STREAM 带宽基准工具与实测（`tools/bw_stream`，见资料仓库 `logs/stream-a.md`）
 - [x] FMA 计算峰值微基准与实测（`tools/cpu_peak`，见资料仓库 `logs/peak-a.md`）
-- [ ] 正式矩阵 M1–M5 与全网格测量（由角色 B 的脚本产出）
-- [ ] Roofline / 图表 / 报告
+- [x] Python 评测脚本（`scripts/`：`gen_matrix.py`、`bench.py`、`plot_results.py`）
+- [x] 正式矩阵 M1–M5 与全网格 55 次测量（A 笔记本统一测量机；55 ok / 0 error；见资料仓库 `results/raw.csv`）
+- [x] Roofline 三图与报告草稿（资料仓库 `figures/`、`report/section3_6_draft.md`、`report/draft_a.md`）
